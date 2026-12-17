@@ -5,7 +5,6 @@
 //  Created by Anant Parikh on 12/16/26.
 //
 
-
 import Foundation
 import SwiftUI
 import MapKit
@@ -92,6 +91,9 @@ final class TrekMapModel {
     private(set) var isCalculating = false
     var visibleModes: Set<TravelMode> = Set(TravelMode.allCases)
 
+    /// Records the walk or ride in progress.
+    let tracker = JourneyTracker()
+
     @ObservationIgnored private var serviceSession: CLServiceSession?
     @ObservationIgnored private var locationTask: Task<Void, Never>?
     @ObservationIgnored private var routeTask: Task<Void, Never>?
@@ -142,6 +144,7 @@ final class TrekMapModel {
         if let location = update.location {
             userLocation = location
             locationStatus = .active
+            tracker.record(location)
 
             // A destination was dropped before we knew where the user was: plan it now.
             if destination != nil, routes.isEmpty, routeErrors.isEmpty, !isCalculating {
@@ -155,6 +158,7 @@ final class TrekMapModel {
     // MARK: Routes
 
     func setDestination(_ coordinate: CLLocationCoordinate2D) {
+        guard !tracker.isActive else { return }   // no re-routing mid-journey
         destination = coordinate
         calculateRoutes()
     }

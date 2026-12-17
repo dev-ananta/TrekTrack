@@ -5,7 +5,6 @@
 //  Created by Anant Parikh on 12/16/26.
 //
 
-
 import SwiftUI
 import MapKit
 
@@ -20,12 +19,18 @@ struct TrekMapView: View {
                 // Blue "you are here" dot
                 UserAnnotation()
 
-                // Route overlays
+                // Planned route overlays
                 ForEach(TravelMode.drawOrder) { mode in
                     if model.visibleModes.contains(mode), let route = model.routes[mode] {
                         MapPolyline(route)
                             .stroke(mode.color, style: mode.strokeStyle)
                     }
+                }
+
+                // Path covered so far on the current journey
+                if let journey = model.tracker.active, journey.points.count > 1 {
+                    MapPolyline(coordinates: journey.coordinates)
+                        .stroke(.orange, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
                 }
 
                 // Destination pin
@@ -49,7 +54,23 @@ struct TrekMapView: View {
     }
 }
 
-// MARK: - Route list
+// MARK: - Panel under / over the map
+
+/// Shows the live journey while one is running, otherwise the route planner.
+struct MapCompanionPanel: View {
+    let model: TrekMapModel
+    let store: JourneyStore
+
+    var body: some View {
+        if model.tracker.isActive {
+            ActiveJourneyPanel(model: model, store: store)
+        } else {
+            RouteSummaryPanel(model: model)
+        }
+    }
+}
+
+// MARK: - Route planner
 
 struct RouteSummaryPanel: View {
     let model: TrekMapModel
@@ -89,11 +110,31 @@ struct RouteSummaryPanel: View {
                         route: model.routes[mode],
                         errorMessage: model.routeErrors[mode],
                         isCalculating: model.isCalculating,
-                        isVisible: model.visibleModes.contains(mode)
-                    ) {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            model.toggleVisibility(of: mode)
+                        isVisible: model.visibleModes.contains(mode),
+                        canStart: model.userLocation != nil,
+                        toggle: {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                model.toggleVisibility(of: mode)
+                            }
+                        },
+                        start: { model.startJourney(mode) }
+                    )
+                }
+            } else if model.userLocation != nil {
+                Text("Or just start tracking:")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: 10) {
+                    ForEach(TravelMode.allCases) { mode in
+                        Button {
+                            model.startJourney(mode)
+                        } label: {
+                            Label(mode.startTitle, systemImage: mode.systemImage)
+                                .frame(maxWidth: .infinity)
                         }
+                        .buttonStyle(.bordered)
+                        .tint(mode.color)
                     }
                 }
             }
@@ -107,40 +148,53 @@ private struct RouteRow: View {
     let errorMessage: String?
     let isCalculating: Bool
     let isVisible: Bool
+    let canStart: Bool
     let toggle: () -> Void
+    let start: () -> Void
 
     var body: some View {
-        Button(action: toggle) {
-            HStack(spacing: 12) {
-                Image(systemName: mode.systemImage)
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(mode.color.opacity(isVisible && route != nil ? 1 : 0.35), in: Circle())
+        HStack(spacing: 12) {
+            Button(action: toggle) {
+                HStack(spacing: 12) {
+                    Image(systemName: mode.systemImage)
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(mode.color.opacity(isVisible && route != nil ? 1 : 0.35), in: Circle())
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(mode.title)
-                        .font(.subheadline.weight(.semibold))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(mode.title)
+                            .font(.subheadline.weight(.semibold))
 
-                    Text(detailText)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        Text(detailText)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    if route != nil {
+                        Image(systemName: isVisible ? "eye.fill" : "eye.slash")
+                            .foregroundStyle(isVisible ? mode.color : .secondary)
+                    }
                 }
-
-                Spacer(minLength: 8)
-
-                if route != nil {
-                    Image(systemName: isVisible ? "eye.fill" : "eye.slash")
-                        .foregroundStyle(isVisible ? mode.color : .secondary)
-                }
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .disabled(route == nil)
+            .accessibilityLabel("\(mode.title) route")
+            .accessibilityValue(route == nil ? detailText : (isVisible ? "Shown on map, \(detailText)" : "Hidden"))
+            .accessibilityHint("Shows or hides this route on the map.")
+
+            if route != nil {
+                Button("Start", action: start)
+                    .buttonStyle(.borderedProminent)
+                    .tint(mode.color)
+                    .controlSize(.small)
+                    .disabled(!canStart)
+                    .accessibilityLabel("Start \(mode.title.lowercased()) journey")
+            }
         }
-        .buttonStyle(.plain)
-        .disabled(route == nil)
-        .accessibilityLabel("\(mode.title) route")
-        .accessibilityValue(route == nil ? detailText : (isVisible ? "Shown on map, \(detailText)" : "Hidden"))
-        .accessibilityHint("Shows or hides this route on the map.")
     }
 
     private var detailText: String {

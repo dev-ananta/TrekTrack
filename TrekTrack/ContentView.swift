@@ -5,7 +5,9 @@ struct ContentView: View {
     @AppStorage("trekTrackIsDarkMode") private var isDarkMode = false
 
     @State private var trekMap = TrekMapModel()
+    @State private var journeyStore = JourneyStore()
     @State private var isMapExpanded = false
+    @State private var selectedJourney: Journey?
 
     private var pageBackground: Color {
         isDarkMode
@@ -53,7 +55,7 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     sectionHeading(
                         "Explore map",
-                        subtitle: "See where you are and plan walking or cycling routes."
+                        subtitle: "See where you are, plan a route and track your journey."
                     )
 
                     ZStack(alignment: .bottomTrailing) {
@@ -76,7 +78,7 @@ struct ContentView: View {
                         .padding(12)
                     }
 
-                    RouteSummaryPanel(model: trekMap)
+                    MapCompanionPanel(model: trekMap, store: journeyStore)
                         .padding(18)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(cardBackground)
@@ -85,6 +87,30 @@ struct ContentView: View {
                     Text("Tap the map to drop a destination, or expand it for a larger view.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                }
+
+                VStack(alignment: .leading, spacing: 14) {
+                    sectionHeading(
+                        "Journey history",
+                        subtitle: "Your recent and favorite walks and rides."
+                    )
+
+                    JourneyHistorySection(store: journeyStore, cardBackground: cardBackground) { journey in
+                        selectedJourney = journey
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 16) {
+                    sectionHeading(
+                        "Journey alerts",
+                        subtitle: "Choose when TrekTrack checks in during a journey."
+                    )
+
+                    JourneyAlertsCard()
+                        .padding(18)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(cardBackground)
+                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                 }
             }
             .padding(.horizontal, 20)
@@ -99,9 +125,14 @@ struct ContentView: View {
             trekMap.startLocationUpdates()
         }
         .sheet(isPresented: $isMapExpanded) {
-            ExpandedMapView(model: trekMap)
+            ExpandedMapView(model: trekMap, store: journeyStore)
                 .preferredColorScheme(isDarkMode ? .dark : .light)
                 .frame(minWidth: 500, minHeight: 400)
+        }
+        .sheet(item: $selectedJourney) { journey in
+            JourneyDetailView(journeyID: journey.id, store: journeyStore, model: trekMap)
+                .preferredColorScheme(isDarkMode ? .dark : .light)
+                .frame(minWidth: 500, minHeight: 560)
         }
     }
 
@@ -225,6 +256,7 @@ private struct ThemeSwitch: View {
 
 private struct ExpandedMapView: View {
     let model: TrekMapModel
+    let store: JourneyStore
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -244,7 +276,7 @@ private struct ExpandedMapView: View {
             TrekMapView(model: model)
                 // safeAreaInset keeps Apple's map controls and legal label visible above the panel
                 .safeAreaInset(edge: .bottom) {
-                    RouteSummaryPanel(model: model)
+                    MapCompanionPanel(model: model, store: store)
                         .padding(16)
                         .frame(maxWidth: 520, alignment: .leading)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
