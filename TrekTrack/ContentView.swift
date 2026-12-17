@@ -4,12 +4,7 @@ import MapKit
 struct ContentView: View {
     @AppStorage("trekTrackIsDarkMode") private var isDarkMode = false
 
-    @State private var cameraPosition: MapCameraPosition = .region(
-        MKCoordinateRegion(
-            center: CLLocationCoordinate2D(latitude: 41.8781, longitude: -87.6298),
-            span: MKCoordinateSpan(latitudeDelta: 0.08, longitudeDelta: 0.08)
-        )
-    )
+    @State private var trekMap = TrekMapModel()
     @State private var isMapExpanded = false
 
     private var pageBackground: Color {
@@ -58,16 +53,13 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     sectionHeading(
                         "Explore map",
-                        subtitle: "View the map directly inside the app."
+                        subtitle: "See where you are and plan walking or cycling routes."
                     )
 
                     ZStack(alignment: .bottomTrailing) {
-                        Map(position: $cameraPosition) {
-                            UserAnnotation()
-                        }
-                        .mapStyle(.standard)
-                        .frame(height: 270)
-                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        TrekMapView(model: trekMap)
+                            .frame(height: 270)
+                            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
 
                         Button {
                             isMapExpanded = true
@@ -84,7 +76,13 @@ struct ContentView: View {
                         .padding(12)
                     }
 
-                    Text("Pan and zoom the map here, or expand it for a larger in-app view.")
+                    RouteSummaryPanel(model: trekMap)
+                        .padding(18)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(cardBackground)
+                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+
+                    Text("Tap the map to drop a destination, or expand it for a larger view.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -97,8 +95,11 @@ struct ContentView: View {
         }
         .background(pageBackground.ignoresSafeArea())
         .preferredColorScheme(isDarkMode ? .dark : .light)
+        .task {
+            trekMap.startLocationUpdates()
+        }
         .sheet(isPresented: $isMapExpanded) {
-            ExpandedMapView(cameraPosition: $cameraPosition)
+            ExpandedMapView(model: trekMap)
                 .preferredColorScheme(isDarkMode ? .dark : .light)
                 .frame(minWidth: 500, minHeight: 400)
         }
@@ -223,7 +224,7 @@ private struct ThemeSwitch: View {
 }
 
 private struct ExpandedMapView: View {
-    @Binding var cameraPosition: MapCameraPosition
+    let model: TrekMapModel
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -240,10 +241,15 @@ private struct ExpandedMapView: View {
             }
             .padding()
 
-            Map(position: $cameraPosition) {
-                UserAnnotation()
-            }
-            .mapStyle(.standard)
+            TrekMapView(model: model)
+                // safeAreaInset keeps Apple's map controls and legal label visible above the panel
+                .safeAreaInset(edge: .bottom) {
+                    RouteSummaryPanel(model: model)
+                        .padding(16)
+                        .frame(maxWidth: 520, alignment: .leading)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .padding(16)
+                }
         }
     }
 }
