@@ -1,5 +1,27 @@
 # TrekTrack
----
+
+A SwiftUI walking and cycling companion: see where you are, compare walking and cycling routes,
+record journeys with live stats and alerts, and keep a history of your favorite routes.
+
+## Running the app
+1. Open `TrekTrack.xcodeproj` in Xcode 27 and run on an **iPhone** simulator.
+2. Tap **Allow While Using App** when asked for location access.
+3. The shared scheme starts the simulator at Barrington High School (`BarringtonHighSchool.gpx`).
+   To test a moving journey, choose a moving location in Device Hub's Location setting.
+4. Tap the map to drop a destination, then tap **Start** to record a walk or ride.
+
+## Features
+- Live current location on the map
+- Walking and cycling route overlays with distance and travel time
+- Journey recording: distance, time, pace, elevation, time left and arrival alerts
+- Journey history with favorites, details and "plan a route back here"
+- Encrypted on-device storage and crash recovery
+- Light / dark / device appearance, miles or kilometers, map styles, saved preferences
+- Tab navigation: Map, History, Settings
+
+## Requirements
+iOS 27 · Xcode 27 · SwiftUI, MapKit, CoreLocation, UserNotifications
+
 ## Sources
 ### Stack Overflow Posts
 - [MapCameraPosition](https://stackoverflow.com/questions/79151605/how-to-initialize-swiftui-map-camera-on-users-location)
