@@ -1,5 +1,5 @@
 //
-//  TrekMapView.swift
+//  TrekMapModel.swift
 //  TrekTrack
 //
 //  Created by Anant Parikh on 12/16/26.
@@ -9,6 +9,7 @@ import Foundation
 import SwiftUI
 import MapKit
 import CoreLocation
+import os
 
 // MARK: - Travel modes
 
@@ -84,6 +85,8 @@ final class TrekMapModel {
 
     private(set) var userLocation: CLLocation?
     private(set) var locationStatus: LocationStatus = .notStarted
+    /// True when the user shares only their approximate location.
+    private(set) var isPreciseLocationOff = false
 
     private(set) var destination: CLLocationCoordinate2D?
     private(set) var routes: [TravelMode: MKRoute] = [:]
@@ -100,23 +103,33 @@ final class TrekMapModel {
 
     // MARK: Location
 
-    /// Asks for "While Using the App" permission and starts streaming location updates.
-    /// Safe to call more than once.
+    /// Asks for "While Using the App" permission and streams location updates.
+    /// Reconnects by itself if the stream fails. Safe to call more than once.
     func startLocationUpdates() {
         guard locationTask == nil else { return }
 
         // Holding a service session is what triggers the permission prompt.
         serviceSession = CLServiceSession(authorization: .whenInUse)
-        locationStatus = .requesting
+        if userLocation == nil { locationStatus = .requesting }
 
         locationTask = Task { [weak self] in
-            do {
-                for try await update in CLLocationUpdate.liveUpdates() {
+            var failures = 0
+            while !Task.isCancelled {
+                if self == nil { return }
+                do {
+                    for try await update in CLLocationUpdate.liveUpdates() {
+                        guard let self, !Task.isCancelled else { return }
+                        failures = 0
+                        self.handle(update)
+                    }
+                } catch {
                     guard let self, !Task.isCancelled else { return }
-                    self.handle(update)
+                    TrekLog.location.error("Location updates stopped: \(error.localizedDescription, privacy: .public)")
+                    if self.userLocation == nil { self.locationStatus = .unavailable }
                 }
-            } catch {
-                self?.locationStatus = .unavailable
+                // The stream ended or failed: wait a little longer each time, then reconnect.
+                failures += 1
+                try? await Task.sleep(for: .seconds(min(30, 2 * failures)))
             }
         }
     }
@@ -126,6 +139,13 @@ final class TrekMapModel {
         locationTask = nil
         serviceSession?.invalidate()
         serviceSession = nil
+        if locationStatus != .denied { locationStatus = .notStarted }
+    }
+
+    /// Turns GPS off when TrekTrack leaves the screen, unless a journey is recording.
+    func pauseLocationUpdatesIfIdle() {
+        guard !tracker.isActive else { return }
+        stopLocationUpdates()
     }
 
     private func handle(_ update: CLLocationUpdate) {
@@ -133,6 +153,7 @@ final class TrekMapModel {
             || update.authorizationDeniedGlobally
             || update.authorizationRestricted {
             locationStatus = .denied
+            userLocation = nil          // don't keep a position the user has taken back
             return
         }
 
@@ -142,15 +163,18 @@ final class TrekMapModel {
         }
 
         if let location = update.location {
+            guard location.horizontalAccuracy >= 0 else { return }   // invalid reading
+
             userLocation = location
             locationStatus = .active
+            isPreciseLocationOff = update.accuracyLimited
             tracker.record(location)
 
             // A destination was dropped before we knew where the user was: plan it now.
             if destination != nil, routes.isEmpty, routeErrors.isEmpty, !isCalculating {
                 calculateRoutes()
             }
-        } else if update.locationUnavailable {
+        } else if update.locationUnavailable, userLocation == nil {
             locationStatus = .unavailable
         }
     }
@@ -159,6 +183,7 @@ final class TrekMapModel {
 
     func setDestination(_ coordinate: CLLocationCoordinate2D) {
         guard !tracker.isActive else { return }   // no re-routing mid-journey
+        guard CLLocationCoordinate2DIsValid(coordinate) else { return }
         destination = coordinate
         calculateRoutes()
     }
@@ -170,6 +195,16 @@ final class TrekMapModel {
         routes = [:]
         routeErrors = [:]
         isCalculating = false
+    }
+
+    var canRetryRoutes: Bool {
+        destination != nil && !isCalculating && !routeErrors.isEmpty
+            && userLocation != nil && !tracker.isActive
+    }
+
+    func retryRoutes() {
+        guard canRetryRoutes else { return }
+        calculateRoutes()
     }
 
     func toggleVisibility(of mode: TravelMode) {
@@ -193,6 +228,10 @@ final class TrekMapModel {
         isCalculating = true
 
         routeTask = Task { [weak self] in
+            // Quick repeated taps only send one request (Apple Maps throttles bursts).
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+
             for mode in TravelMode.allCases {
                 let request = MKDirections.Request()
                 request.source = MKMapItem(
@@ -216,7 +255,8 @@ final class TrekMapModel {
                     }
                 } catch {
                     guard let self, !Task.isCancelled else { return }
-                    self.routeErrors[mode] = "\(mode.title) directions aren't available for this trip."
+                    self.routeErrors[mode] = Self.routeErrorMessage(for: error, mode: mode)
+                    TrekLog.location.notice("Directions failed: \(error.localizedDescription, privacy: .public)")
                 }
             }
 
@@ -224,6 +264,26 @@ final class TrekMapModel {
             self.isCalculating = false
             self.fitCameraToRoutes()
         }
+    }
+
+    private static func routeErrorMessage(for error: Error, mode: TravelMode) -> String {
+        if let urlError = error as? URLError,
+           [.notConnectedToInternet, .networkConnectionLost, .timedOut].contains(urlError.code) {
+            return "You're offline. Check your connection and try again."
+        }
+        if let mapError = error as? MKError {
+            switch mapError.code {
+            case .loadingThrottled:
+                return "Too many requests. Wait a moment and try again."
+            case .serverFailure:
+                return "Apple Maps couldn't be reached. Try again."
+            case .directionsNotFound:
+                return "\(mode.title) directions aren't available for this trip."
+            default:
+                break
+            }
+        }
+        return "\(mode.title) directions aren't available for this trip."
     }
 
     /// Zooms the map so every calculated route is visible.
@@ -251,7 +311,7 @@ final class TrekMapModel {
         case .denied:
             return "Location access is off. Allow TrekTrack to use your location in Settings to see where you are and plan routes."
         case .unavailable where userLocation == nil:
-            return "Your location isn't available right now."
+            return "Your location isn't available right now. TrekTrack will keep trying."
         default:
             break
         }
@@ -260,6 +320,9 @@ final class TrekMapModel {
             return "Finding your location…"
         }
         if destination == nil {
+            if isPreciseLocationOff {
+                return "Precise Location is off, so your position is approximate. Tap the map to plan a route; TrekTrack asks for precise location only while recording a journey."
+            }
             return "Tap anywhere on the map to drop a destination and see walking and cycling routes."
         }
         return nil

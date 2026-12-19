@@ -120,6 +120,13 @@ struct RouteSummaryPanel: View {
                         start: { model.startJourney(mode) }
                     )
                 }
+
+                if model.canRetryRoutes {
+                    Button("Try again", systemImage: "arrow.clockwise") {
+                        model.retryRoutes()
+                    }
+                    .font(.subheadline.weight(.semibold))
+                }
             } else if model.userLocation != nil {
                 Text("Or just start tracking:")
                     .font(.footnote)

@@ -102,6 +102,12 @@ struct ActiveJourneyPanel: View {
                     }
                 }
 
+                if journey.isWaitingForAccurateFix {
+                    Label("Weak GPS signal. Distance resumes once your position is accurate.", systemImage: "location.slash")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                }
+                
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     JourneyStatsGrid(stats: liveStats(for: journey, at: context.date))
                 }
@@ -170,6 +176,8 @@ struct JourneyHistorySection: View {
     let store: JourneyStore
     let cardBackground: Color
     let onSelect: (Journey) -> Void
+    
+    @State private var isConfirmingDeleteAll = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -194,9 +202,21 @@ struct JourneyHistorySection: View {
                 if !store.recents.isEmpty {
                     journeyGroup(title: "Recent", systemImage: "clock", journeys: store.recents)
                 }
-                Text("TrekTrack keeps your last \(JourneyStore.recentLimit) journeys. Star one to keep it for good.")
+                Text("TrekTrack keeps your last \(JourneyStore.recentLimit) journeys on this device only. Star one to keep it for good.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+
+                Button("Delete all journey history", systemImage: "trash", role: .destructive) {
+                    isConfirmingDeleteAll = true
+                }
+                .font(.footnote.weight(.semibold))
+                .confirmationDialog("Delete all journey history?", isPresented: $isConfirmingDeleteAll, titleVisibility: .visible) {
+                    Button("Delete all", role: .destructive) {
+                        withAnimation { store.deleteAll() }
+                    }
+                } message: {
+                    Text("Every saved walk and ride, including favorites and their routes, will be removed from this device. This can't be undone.")
+                }
             }
         }
     }

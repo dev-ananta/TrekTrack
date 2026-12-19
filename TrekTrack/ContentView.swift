@@ -8,6 +8,8 @@ struct ContentView: View {
     @State private var journeyStore = JourneyStore()
     @State private var isMapExpanded = false
     @State private var selectedJourney: Journey?
+    
+    @Environment(\.scenePhase) private var scenePhase
 
     private var pageBackground: Color {
         isDarkMode
@@ -123,6 +125,39 @@ struct ContentView: View {
         .preferredColorScheme(isDarkMode ? .dark : .light)
         .task {
             trekMap.startLocationUpdates()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active:
+                trekMap.startLocationUpdates()
+                journeyStore.refresh()
+            case .background:
+                trekMap.pauseLocationUpdatesIfIdle()
+            default:
+                break
+            }
+        }
+        .alert(
+            "Something went wrong",
+            isPresented: Binding(
+                get: { journeyStore.lastError != nil },
+                set: { if !$0 { journeyStore.lastError = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(journeyStore.lastError ?? "")
+        }
+        .alert(
+            "Journey recovered",
+            isPresented: Binding(
+                get: { journeyStore.recoveryNotice != nil },
+                set: { if !$0 { journeyStore.recoveryNotice = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(journeyStore.recoveryNotice ?? "")
         }
         .sheet(isPresented: $isMapExpanded) {
             ExpandedMapView(model: trekMap, store: journeyStore)

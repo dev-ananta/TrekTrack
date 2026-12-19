@@ -7,6 +7,7 @@
 
 import Foundation
 import CoreLocation
+import os
 
 // MARK: - Travel mode extras
 
@@ -58,7 +59,8 @@ struct Journey: Codable, Identifiable, Hashable {
 
 // MARK: - History store
 
-/// Keeps every favorite plus the 5 most recent non-favorite journeys, saved to disk.
+/// Keeps every favorite plus the 5 most recent non-favorite journeys, saved to protected storage.
+/// Never overwrites history it couldn't read, and recovers a journey that was cut off by a crash.
 @MainActor
 @Observable
 final class JourneyStore {
@@ -66,12 +68,17 @@ final class JourneyStore {
 
     private(set) var journeys: [Journey] = []   // newest first
 
-    @ObservationIgnored private let fileURL: URL
+    /// Shown to the user when saving or loading goes wrong.
+    var lastError: String?
+    /// Shown to the user when an unfinished journey was rescued.
+    var recoveryNotice: String?
+
+    @ObservationIgnored private var isLoaded = false
+    @ObservationIgnored private var hasUnsavedChanges = false
+    @ObservationIgnored private var recoveredDraft: Journey?
 
     init() {
-        fileURL = URL.applicationSupportDirectory
-            .appending(path: "TrekTrack", directoryHint: .isDirectory)
-            .appending(path: "journeys.json")
+        recoveredDraft = try? SecureStorage.read(Journey.self, from: SecureStorage.draftFile)
         load()
     }
 
@@ -83,13 +90,19 @@ final class JourneyStore {
     }
 
     func add(_ journey: Journey) {
-        journeys.insert(journey, at: 0)
+        ensureLoaded()
+        journeys.removeAll { $0.id == journey.id }
+        journeys.append(journey)
         journeys.sort { $0.startDate > $1.startDate }
         pruneRecents()
-        save()
+        if save() {
+            // Safely in history now, so the crash-recovery copy can go.
+            SecureStorage.deleteDraft(matching: journey.id)
+        }
     }
 
     func toggleFavorite(_ id: Journey.ID) {
+        ensureLoaded()
         guard let index = journeys.firstIndex(where: { $0.id == id }) else { return }
         journeys[index].isFavorite.toggle()
         pruneRecents()
@@ -97,8 +110,103 @@ final class JourneyStore {
     }
 
     func delete(_ id: Journey.ID) {
+        ensureLoaded()
         journeys.removeAll { $0.id == id }
         save()
+    }
+
+    /// Permanently removes every saved journey and its route from this device.
+    func deleteAll() {
+        do {
+            try SecureStorage.deleteHistoryFiles()
+            journeys = []
+            isLoaded = true
+            hasUnsavedChanges = false
+        } catch {
+            lastError = "TrekTrack couldn't delete your journey history. Please try again."
+            TrekLog.storage.error("Delete all failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// Call when the app comes back on screen: finishes a load or save that couldn't happen earlier.
+    func refresh() {
+        ensureLoaded()
+        if hasUnsavedChanges { save() }
+    }
+
+    // MARK: Loading & saving
+
+    private func load() {
+        do {
+            journeys = try SecureStorage.read([Journey].self, from: SecureStorage.historyFile) ?? []
+            isLoaded = true
+        } catch is DecodingError {
+            // Damaged file: keep it aside instead of overwriting it, and start fresh.
+            SecureStorage.quarantine(SecureStorage.historyFile)
+            journeys = []
+            isLoaded = true
+            lastError = "Your journey history couldn't be read, so TrekTrack started a new one. The old file was kept, not deleted."
+            TrekLog.storage.error("Journey history was damaged and has been set aside.")
+        } catch {
+            // Usually the device is locked and the file is encrypted. Try again later; never overwrite it.
+            isLoaded = false
+            TrekLog.storage.notice("History not readable yet: \(error.localizedDescription, privacy: .public)")
+            return
+        }
+        mergeRecoveredDraft()
+    }
+
+    private func ensureLoaded() {
+        guard !isLoaded else { return }
+        let unsaved = journeys
+        load()
+        guard isLoaded, !unsaved.isEmpty else { return }
+
+        let known = Set(journeys.map(\.id))
+        journeys += unsaved.filter { !known.contains($0.id) }
+        journeys.sort { $0.startDate > $1.startDate }
+        pruneRecents()
+        hasUnsavedChanges = true
+    }
+
+    /// Adds a journey that was still recording when the app last closed.
+    private func mergeRecoveredDraft() {
+        guard let draft = recoveredDraft else { return }
+        recoveredDraft = nil
+
+        guard draft.points.count > 1 else {
+            SecureStorage.deleteDraft(matching: draft.id)
+            return
+        }
+
+        if !journeys.contains(where: { $0.id == draft.id }) {
+            journeys.append(draft)
+            journeys.sort { $0.startDate > $1.startDate }
+            pruneRecents()
+            recoveryNotice = "TrekTrack closed during a \(draft.mode.journeyNoun.lowercased()), so it saved what was recorded (\(JourneyFormat.distance(draft.distanceMeters))). You'll find it in your history."
+        }
+
+        if save() {
+            SecureStorage.deleteDraft(matching: draft.id)
+        }
+    }
+
+    @discardableResult
+    private func save() -> Bool {
+        guard isLoaded else {
+            hasUnsavedChanges = true
+            return false
+        }
+        do {
+            try SecureStorage.write(journeys, to: SecureStorage.historyFile, protection: .whileUnlocked)
+            hasUnsavedChanges = false
+            return true
+        } catch {
+            hasUnsavedChanges = true
+            lastError = "TrekTrack couldn't save your journey history. It will try again the next time you open the app."
+            TrekLog.storage.error("Save failed: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
     }
 
     /// Drops non-favorites beyond the newest 5.
@@ -110,24 +218,6 @@ final class JourneyStore {
             return recentCount <= Self.recentLimit
         }
     }
-
-    private func load() {
-        guard let data = try? Data(contentsOf: fileURL) else { return }
-        journeys = (try? JSONDecoder().decode([Journey].self, from: data)) ?? []
-    }
-
-    private func save() {
-        do {
-            try FileManager.default.createDirectory(
-                at: fileURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            let data = try JSONEncoder().encode(journeys)
-            try data.write(to: fileURL, options: .atomic)
-        } catch {
-            print("TrekTrack: couldn't save journeys – \(error)")
-        }
-    }
 }
 
 // MARK: - Settings
@@ -136,9 +226,11 @@ enum JourneySettings {
     static let benchmarkKey = "trekTrackBenchmarkMiles"
     static let defaultBenchmarkMiles = 1.0
 
-    /// 0 means mileage alerts are off.
+    /// 0 means mileage alerts are off. Never alerts more often than every ¼ mile.
     static var benchmarkMiles: Double {
-        UserDefaults.standard.object(forKey: benchmarkKey) as? Double ?? defaultBenchmarkMiles
+        let value = UserDefaults.standard.object(forKey: benchmarkKey) as? Double ?? defaultBenchmarkMiles
+        guard value.isFinite, value > 0 else { return 0 }
+        return max(value, 0.25)
     }
 }
 

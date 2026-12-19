@@ -10,6 +10,7 @@ import SwiftUI
 import MapKit
 import CoreLocation
 import UserNotifications
+import os
 
 // MARK: - Live tracking
 
@@ -17,6 +18,7 @@ import UserNotifications
 @Observable
 final class JourneyTracker {
     struct Active {
+        let id = UUID()
         let mode: TravelMode
         let startDate: Date
         let route: MKRoute?
@@ -32,6 +34,8 @@ final class JourneyTracker {
         var nextBenchmarkMiles: Double
         var sentFiveMinuteWarning = false
         var hasArrived = false
+        /// True while GPS readings are too rough to count (weak signal or approximate location).
+        var isWaitingForAccurateFix = false
 
         init(mode: TravelMode, route: MKRoute?, destination: CLLocationCoordinate2D?, benchmarkMiles: Double) {
             self.mode = mode
@@ -43,6 +47,19 @@ final class JourneyTracker {
         }
 
         var coordinates: [CLLocationCoordinate2D] { points.map(\.coordinate) }
+
+        func makeJourney(endDate: Date) -> Journey {
+            Journey(
+                id: id,
+                mode: mode,
+                startDate: startDate,
+                endDate: endDate,
+                distanceMeters: distanceMeters,
+                elevationGainMeters: elevationGainMeters,
+                elevationLossMeters: elevationLossMeters,
+                points: points
+            )
+        }
 
         /// Distance still to cover, or nil for a journey without a destination.
         var remainingMeters: Double? {
@@ -73,6 +90,8 @@ final class JourneyTracker {
 
     @ObservationIgnored private var altitudeAnchor: Double?
     @ObservationIgnored private var backgroundSession: AnyObject?
+    @ObservationIgnored private var accuracySession: CLServiceSession?
+    @ObservationIgnored private var lastDraftSave: Date = .distantPast
 
     func start(mode: TravelMode,
                route: MKRoute?,
@@ -81,53 +100,69 @@ final class JourneyTracker {
                benchmarkMiles: Double) {
         active = Active(mode: mode, route: route, destination: destination, benchmarkMiles: benchmarkMiles)
         altitudeAnchor = nil
+        lastDraftSave = .distantPast
 
         #if os(iOS)
-        // Keeps location (and alerts) flowing while the phone is locked.
+        // Keeps location (and alerts) flowing while the phone is locked – only while recording.
         backgroundSession = CLBackgroundActivitySession()
         #endif
+
+        // Asks for precise location just for this journey, even if the user normally shares approximate.
+        accuracySession = CLServiceSession(authorization: .whenInUse, fullAccuracyPurposeKey: "JourneyTracking")
 
         if let startLocation { record(startLocation) }
 
         Task { await JourneyNotifications.requestAuthorization() }
     }
 
+    /// Ends the journey. The crash-recovery copy is kept until the store has saved the result.
     func finish() -> Journey? {
         guard let journey = active else { return nil }
-        stopTracking()
+        stopTracking(deleteDraft: journey.points.isEmpty)
         guard !journey.points.isEmpty else { return nil }
-
-        return Journey(
-            mode: journey.mode,
-            startDate: journey.startDate,
-            endDate: .now,
-            distanceMeters: journey.distanceMeters,
-            elevationGainMeters: journey.elevationGainMeters,
-            elevationLossMeters: journey.elevationLossMeters,
-            points: journey.points
-        )
+        return journey.makeJourney(endDate: .now)
     }
 
     func discard() {
-        stopTracking()
+        stopTracking(deleteDraft: true)
     }
 
-    private func stopTracking() {
+    private func stopTracking(deleteDraft: Bool) {
         active = nil
         altitudeAnchor = nil
         #if os(iOS)
         (backgroundSession as? CLBackgroundActivitySession)?.invalidate()
         #endif
         backgroundSession = nil
+        accuracySession?.invalidate()
+        accuracySession = nil
+
+        if deleteDraft {
+            do {
+                try SecureStorage.delete(SecureStorage.draftFile)
+            } catch {
+                TrekLog.storage.error("Couldn't remove journey draft: \(error.localizedDescription, privacy: .public)")
+            }
+        }
     }
 
     // MARK: Recording
 
     func record(_ location: CLLocation) {
         guard var journey = active else { return }
-        // Skip poor fixes and stale cached locations.
-        guard location.horizontalAccuracy >= 0, location.horizontalAccuracy <= 50,
-              location.timestamp > journey.startDate.addingTimeInterval(-30) else { return }
+
+        // Skip stale cached locations.
+        guard location.timestamp > journey.startDate.addingTimeInterval(-30) else { return }
+
+        // Skip rough fixes, but let the screen say why distance isn't moving.
+        guard location.horizontalAccuracy >= 0, location.horizontalAccuracy <= 50 else {
+            if !journey.isWaitingForAccurateFix {
+                journey.isWaitingForAccurateFix = true
+                active = journey
+            }
+            return
+        }
+        journey.isWaitingForAccurateFix = false
 
         updateElevation(&journey, with: location)
 
@@ -148,6 +183,21 @@ final class JourneyTracker {
         checkArrival(&journey, location: location, now: now)
 
         active = journey
+
+        if now.timeIntervalSince(lastDraftSave) >= 30 {
+            saveDraft(journey, now: now)
+        }
+    }
+
+    /// Saves the journey so far, so a crash or forced quit doesn't lose it.
+    private func saveDraft(_ journey: Active, now: Date) {
+        lastDraftSave = now
+        let draft = journey.makeJourney(endDate: journey.points.last?.timestamp ?? now)
+        do {
+            try SecureStorage.write(draft, to: SecureStorage.draftFile, protection: .afterFirstUnlock)
+        } catch {
+            TrekLog.storage.error("Couldn't save journey draft: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     private func updateElevation(_ journey: inout Active, with location: CLLocation) {
