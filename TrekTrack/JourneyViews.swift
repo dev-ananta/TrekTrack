@@ -29,7 +29,7 @@ struct JourneyStatsGrid: View {
                         .foregroundStyle(.secondary)
 
                     Text(stat.value)
-                        .font(.title3.weight(.semibold))
+                        .font(.trekDisplay(20))
                         .monospacedDigit()
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
@@ -81,9 +81,10 @@ struct JourneyStatsGrid: View {
 // MARK: - Live journey panel
 
 struct ActiveJourneyPanel: View {
+    @State private var isConfirmingDiscard = false
+
     let model: TrekMapModel
     let store: JourneyStore
-    @State private var isConfirmingDiscard = false
 
     var body: some View {
         if let journey = model.tracker.active {
@@ -277,12 +278,12 @@ private struct JourneyRow: View {
 // MARK: - Journey detail (pushed from History)
 
 struct JourneyDetailView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var isConfirmingDelete = false
+
     let journeyID: Journey.ID
     let store: JourneyStore
     let model: TrekMapModel
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var isConfirmingDelete = false
 
     var body: some View {
         Group {
@@ -305,7 +306,7 @@ struct JourneyDetailView: View {
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(journey.mode.journeyNoun)
-                        .font(.title2.bold())
+                        .font(.trekDisplay(26, relativeTo: .title2))
                         .accessibilityAddTraits(.isHeader)
 
                     Text(journey.startDate.formatted(date: .complete, time: .shortened))

@@ -45,7 +45,7 @@ struct ContentView: View {
             .badge(trekMap.tracker.isActive ? Text("Live") : nil)
 
             Tab("History", systemImage: "clock.arrow.circlepath", value: AppTab.history) {
-                HistoryScreen(store: journeyStore, model: trekMap, navigation: navigation)
+                HistoryScreen(navigation: navigation, store: journeyStore, model: trekMap)
             }
 
             Tab("Settings", systemImage: "gearshape", value: AppTab.settings) {
@@ -127,9 +127,10 @@ private struct MapScreen: View {
 // MARK: - History tab
 
 private struct HistoryScreen: View {
+    @Bindable var navigation: AppNavigation
+
     let store: JourneyStore
     let model: TrekMapModel
-    @Bindable var navigation: AppNavigation
 
     var body: some View {
         NavigationStack(path: $navigation.historyPath) {
@@ -147,12 +148,12 @@ private struct HistoryScreen: View {
 // MARK: - Settings tab
 
 private struct SettingsScreen: View {
-    @Bindable var preferences: UserPreferences
-    let store: JourneyStore
-
     @Environment(\.colorScheme) private var colorScheme
     @State private var isConfirmingDeleteAll = false
     @State private var isConfirmingReset = false
+    @Bindable var preferences: UserPreferences
+
+    let store: JourneyStore
 
     var body: some View {
         NavigationStack {

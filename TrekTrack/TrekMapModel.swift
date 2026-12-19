@@ -93,7 +93,7 @@ final class TrekMapModel {
     private(set) var routeErrors: [TravelMode: String] = [:]
     private(set) var isCalculating = false
     var visibleModes: Set<TravelMode> = UserPreferences.shared.visibleRouteModes
-    
+
     /// Records the walk or ride in progress.
     let tracker = JourneyTracker()
 

@@ -129,7 +129,7 @@ struct TrekSectionHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
-                .font(.title3.bold())
+                .font(.trekDisplay(20))
                 .accessibilityAddTraits(.isHeader)
 
             if let subtitle {
@@ -173,5 +173,15 @@ struct ModeBadge: View {
             .frame(width: 34, height: 34)
             .background(mode.color.opacity(isDimmed ? 0.35 : 1), in: Circle())
             .accessibilityHidden(true)
+    }
+}
+
+
+// MARK: - Custom font
+
+extension Font {
+    /// TrekTrack's heading font (Outfit SemiBold). It still scales with the user's text-size setting.
+    static func trekDisplay(_ size: CGFloat, relativeTo style: Font.TextStyle = .title3) -> Font {
+        .custom("Outfit-SemiBold", size: size, relativeTo: style)
     }
 }
