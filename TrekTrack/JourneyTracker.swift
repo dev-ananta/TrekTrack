@@ -297,6 +297,14 @@ nonisolated final class NotificationPresenter: NSObject, UNUserNotificationCente
                                 willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         [.banner, .list, .sound]
     }
+
+    /// Tapping a journey alert takes the user straight to the live map.
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                didReceive response: UNNotificationResponse) async {
+        await MainActor.run {
+            AppNavigation.shared.showMap()
+        }
+    }
 }
 
 // MARK: - Map model hooks

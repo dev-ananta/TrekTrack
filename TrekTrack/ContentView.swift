@@ -1,127 +1,54 @@
 import SwiftUI
 import MapKit
 
+// MARK: - Navigation
+
+enum AppTab: Hashable {
+    case map, history, settings
+}
+
+/// App-wide navigation state, so any screen (or a notification tap) can switch tabs.
+@MainActor
+@Observable
+final class AppNavigation {
+    static let shared = AppNavigation()
+
+    var selectedTab: AppTab = .map
+    var historyPath: [Journey.ID] = []
+
+    func showMap() {
+        selectedTab = .map
+    }
+}
+
+// MARK: - Root
+
 struct ContentView: View {
     @AppStorage("trekTrackIsDarkMode") private var isDarkMode = false
 
     @State private var trekMap = TrekMapModel()
     @State private var journeyStore = JourneyStore()
-    @State private var isMapExpanded = false
-    @State private var selectedJourney: Journey?
-    
+    @State private var navigation = AppNavigation.shared
+
     @Environment(\.scenePhase) private var scenePhase
 
-    private var pageBackground: Color {
-        isDarkMode
-            ? Color(red: 0.07, green: 0.08, blue: 0.09)
-            : Color(red: 0.96, green: 0.97, blue: 0.98)
-    }
-
-    private var cardBackground: Color {
-        isDarkMode
-            ? Color(red: 0.13, green: 0.14, blue: 0.16)
-            : Color.white
-    }
-
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                header
-
-                VStack(alignment: .leading, spacing: 16) {
-                    sectionHeading(
-                        "Appearance",
-                        subtitle: "Choose how TrekTrack looks."
-                    )
-
-                    HStack(spacing: 16) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(isDarkMode ? "Dark mode" : "Light mode")
-                                .font(.headline)
-
-                            Text("Switch between light and dark themes.")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-
-                        Spacer(minLength: 8)
-
-                        ThemeSwitch(isOn: $isDarkMode)
-                    }
-                    .padding(18)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(cardBackground)
-                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                }
-
-                VStack(alignment: .leading, spacing: 14) {
-                    sectionHeading(
-                        "Explore map",
-                        subtitle: "See where you are, plan a route and track your journey."
-                    )
-
-                    ZStack(alignment: .bottomTrailing) {
-                        TrekMapView(model: trekMap)
-                            .frame(height: 270)
-                            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-
-                        Button {
-                            isMapExpanded = true
-                        } label: {
-                            Label(
-                                "Expand map",
-                                systemImage: "arrow.up.left.and.arrow.down.right"
-                            )
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .background(.regularMaterial, in: Capsule())
-                        }
-                        .padding(12)
-                    }
-
-                    MapCompanionPanel(model: trekMap, store: journeyStore)
-                        .padding(18)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(cardBackground)
-                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-
-                    Text("Tap the map to drop a destination, or expand it for a larger view.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-
-                VStack(alignment: .leading, spacing: 14) {
-                    sectionHeading(
-                        "Journey history",
-                        subtitle: "Your recent and favorite walks and rides."
-                    )
-
-                    JourneyHistorySection(store: journeyStore, cardBackground: cardBackground) { journey in
-                        selectedJourney = journey
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 16) {
-                    sectionHeading(
-                        "Journey alerts",
-                        subtitle: "Choose when TrekTrack checks in during a journey."
-                    )
-
-                    JourneyAlertsCard()
-                        .padding(18)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(cardBackground)
-                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                }
+        TabView(selection: $navigation.selectedTab) {
+            Tab("Map", systemImage: "map", value: AppTab.map) {
+                MapScreen(model: trekMap, store: journeyStore)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 20)
-            .padding(.bottom, 32)
-            .frame(maxWidth: 760)
-            .frame(maxWidth: .infinity)
+            .badge(trekMap.tracker.isActive ? Text("Live") : nil)
+
+            Tab("History", systemImage: "clock.arrow.circlepath", value: AppTab.history) {
+                HistoryScreen(store: journeyStore, model: trekMap, navigation: navigation)
+            }
+
+            Tab("Settings", systemImage: "gearshape", value: AppTab.settings) {
+                SettingsScreen(isDarkMode: $isDarkMode, store: journeyStore)
+            }
         }
-        .background(pageBackground.ignoresSafeArea())
+        .tabViewStyle(.sidebarAdaptable)
+        .tint(TrekTheme.accent)
         .preferredColorScheme(isDarkMode ? .dark : .light)
         .task {
             trekMap.startLocationUpdates()
@@ -155,45 +82,129 @@ struct ContentView: View {
                 set: { if !$0 { journeyStore.recoveryNotice = nil } }
             )
         ) {
+            Button("View history") {
+                navigation.selectedTab = .history
+            }
             Button("OK", role: .cancel) {}
         } message: {
             Text(journeyStore.recoveryNotice ?? "")
         }
-        .sheet(isPresented: $isMapExpanded) {
-            ExpandedMapView(model: trekMap, store: journeyStore)
-                .preferredColorScheme(isDarkMode ? .dark : .light)
-                .frame(minWidth: 500, minHeight: 400)
-        }
-        .sheet(item: $selectedJourney) { journey in
-            JourneyDetailView(journeyID: journey.id, store: journeyStore, model: trekMap)
-                .preferredColorScheme(isDarkMode ? .dark : .light)
-                .frame(minWidth: 500, minHeight: 560)
-        }
     }
+}
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("TrekTrack")
-                .font(.largeTitle.bold())
+// MARK: - Map tab
 
-            Text("Make the experience yours.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
+private struct MapScreen: View {
+    let model: TrekMapModel
+    let store: JourneyStore
 
-    private func sectionHeading(_ title: String, subtitle: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.title3.bold())
-
-            Text(subtitle)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+    var body: some View {
+        NavigationStack {
+            TrekMapView(model: model)
+                // safeAreaInset keeps Apple's map controls and legal label visible above the panel
+                .safeAreaInset(edge: .bottom) {
+                    MapCompanionPanel(model: model, store: store)
+                        .padding(TrekTheme.Spacing.card)
+                        .frame(maxWidth: 520, alignment: .leading)
+                        .background(
+                            .regularMaterial,
+                            in: RoundedRectangle(cornerRadius: TrekTheme.Radius.card, style: .continuous)
+                        )
+                        .padding(16)
+                }
+                .navigationTitle("Map")
+                .toolbarTitleDisplayMode(.inline)
         }
     }
 }
+
+// MARK: - History tab
+
+private struct HistoryScreen: View {
+    let store: JourneyStore
+    let model: TrekMapModel
+    @Bindable var navigation: AppNavigation
+
+    var body: some View {
+        NavigationStack(path: $navigation.historyPath) {
+            TrekScreen {
+                JourneyHistorySection(store: store)
+            }
+            .navigationTitle("History")
+            .navigationDestination(for: Journey.ID.self) { id in
+                JourneyDetailView(journeyID: id, store: store, model: model)
+            }
+        }
+    }
+}
+
+// MARK: - Settings tab
+
+private struct SettingsScreen: View {
+    @Binding var isDarkMode: Bool
+    let store: JourneyStore
+
+    @State private var isConfirmingDeleteAll = false
+
+    var body: some View {
+        NavigationStack {
+            TrekScreen {
+                TrekSection("Appearance", subtitle: "Choose how TrekTrack looks.") {
+                    HStack(spacing: 16) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(isDarkMode ? "Dark mode" : "Light mode")
+                                .font(.headline)
+
+                            Text("Switch between light and dark themes.")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer(minLength: 8)
+
+                        ThemeSwitch(isOn: $isDarkMode)
+                    }
+                    .trekCard()
+                }
+
+                TrekSection("Journey alerts", subtitle: "Choose when TrekTrack checks in during a journey.") {
+                    JourneyAlertsCard()
+                        .trekCard()
+                }
+
+                TrekSection("Privacy", subtitle: "Your journeys and routes stay on this device.") {
+                    VStack(alignment: .leading, spacing: TrekTheme.Spacing.row) {
+                        Label("TrekTrack uses your location only while it's open, or while a journey is recording.",
+                              systemImage: "location")
+
+                        Label(SecureStorage.excludeFromBackup
+                                ? "Journey history is encrypted when your device is locked and isn't included in backups."
+                                : "Journey history is encrypted when your device is locked.",
+                              systemImage: "lock")
+
+                        Button("Delete all journey history", systemImage: "trash", role: .destructive) {
+                            isConfirmingDeleteAll = true
+                        }
+                        .trekSecondaryButton()
+                        .disabled(store.journeys.isEmpty)
+                    }
+                    .font(.subheadline)
+                    .trekCard()
+                    .confirmationDialog("Delete all journey history?", isPresented: $isConfirmingDeleteAll, titleVisibility: .visible) {
+                        Button("Delete all", role: .destructive) {
+                            withAnimation { store.deleteAll() }
+                        }
+                    } message: {
+                        Text("Every saved walk and ride, including favorites and their routes, will be removed from this device. This can't be undone.")
+                    }
+                }
+            }
+            .navigationTitle("Settings")
+        }
+    }
+}
+
+// MARK: - Theme switch
 
 private struct ThemeSwitch: View {
     @Binding var isOn: Bool
@@ -286,38 +297,6 @@ private struct ThemeSwitch: View {
         .accessibilityLabel("Appearance")
         .accessibilityValue(isOn ? "Dark mode" : "Light mode")
         .accessibilityHint("Activate to switch themes.")
-    }
-}
-
-private struct ExpandedMapView: View {
-    let model: TrekMapModel
-    let store: JourneyStore
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("Map")
-                    .font(.headline)
-
-                Spacer()
-
-                Button("Done") {
-                    dismiss()
-                }
-            }
-            .padding()
-
-            TrekMapView(model: model)
-                // safeAreaInset keeps Apple's map controls and legal label visible above the panel
-                .safeAreaInset(edge: .bottom) {
-                    MapCompanionPanel(model: model, store: store)
-                        .padding(16)
-                        .frame(maxWidth: 520, alignment: .leading)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                        .padding(16)
-                }
-        }
     }
 }
 

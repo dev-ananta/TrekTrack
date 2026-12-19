@@ -332,12 +332,8 @@ final class TrekMapModel {
 // MARK: - Formatting
 
 extension MKRoute {
-    /// e.g. "2.4 mi · 48 min"
+    /// e.g. "2.41 mi · 48 min" – same units as journey stats and alerts.
     var formattedSummary: String {
-        let distanceText = Measurement(value: distance, unit: UnitLength.meters)
-            .formatted(.measurement(width: .abbreviated, usage: .road))
-        let timeText = Duration.seconds(expectedTravelTime)
-            .formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
-        return "\(distanceText) · \(timeText)"
+        "\(JourneyFormat.distance(distance)) · \(JourneyFormat.timeLeft(expectedTravelTime))"
     }
 }

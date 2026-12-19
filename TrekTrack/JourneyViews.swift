@@ -42,9 +42,9 @@ struct JourneyStatsGrid: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-                .background(Color.secondary.opacity(0.12),
-                            in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .padding(TrekTheme.Spacing.row)
+                .background(TrekTheme.tileBackground,
+                            in: RoundedRectangle(cornerRadius: TrekTheme.Radius.tile, style: .continuous))
                 .accessibilityElement(children: .combine)
             }
         }
@@ -87,7 +87,7 @@ struct ActiveJourneyPanel: View {
 
     var body: some View {
         if let journey = model.tracker.active {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: TrekTheme.Spacing.block) {
                 HStack {
                     Label("\(journey.mode.journeyNoun) in progress", systemImage: journey.mode.systemImage)
                         .font(.headline)
@@ -98,16 +98,16 @@ struct ActiveJourneyPanel: View {
                     if journey.hasArrived {
                         Label("Arrived", systemImage: "flag.checkered")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.red)
+                            .foregroundStyle(TrekTheme.destination)
                     }
                 }
 
                 if journey.isWaitingForAccurateFix {
                     Label("Weak GPS signal. Distance resumes once your position is accurate.", systemImage: "location.slash")
                         .font(.footnote)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(TrekTheme.warning)
                 }
-                
+
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     JourneyStatsGrid(stats: liveStats(for: journey, at: context.date))
                 }
@@ -118,7 +118,7 @@ struct ActiveJourneyPanel: View {
                     } label: {
                         Text("Discard").frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
+                    .trekSecondaryButton()
 
                     Button {
                         if let finished = model.finishJourney() {
@@ -127,8 +127,7 @@ struct ActiveJourneyPanel: View {
                     } label: {
                         Text("Finish").frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(journey.mode.color)
+                    .trekPrimaryButton(tint: journey.mode.color)
                 }
             }
             .confirmationDialog("Discard this journey?", isPresented: $isConfirmingDiscard, titleVisibility: .visible) {
@@ -174,27 +173,21 @@ struct ActiveJourneyPanel: View {
 
 struct JourneyHistorySection: View {
     let store: JourneyStore
-    let cardBackground: Color
-    let onSelect: (Journey) -> Void
-    
-    @State private var isConfirmingDeleteAll = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: TrekTheme.Spacing.section) {
             if store.journeys.isEmpty {
-                HStack(spacing: 12) {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.title2)
-                        .foregroundStyle(.secondary)
-
+                ContentUnavailableView {
+                    Label("No journeys yet", systemImage: "clock.arrow.circlepath")
+                } description: {
                     Text("Finish a walk or ride and it'll show up here.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                } actions: {
+                    Button("Plan a journey", systemImage: "map") {
+                        AppNavigation.shared.showMap()
+                    }
+                    .trekPrimaryButton()
                 }
-                .padding(18)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(cardBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .trekCard()
             } else {
                 if !store.favorites.isEmpty {
                     journeyGroup(title: "Favorites", systemImage: "star.fill", journeys: store.favorites)
@@ -205,26 +198,15 @@ struct JourneyHistorySection: View {
                 Text("TrekTrack keeps your last \(JourneyStore.recentLimit) journeys on this device only. Star one to keep it for good.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-
-                Button("Delete all journey history", systemImage: "trash", role: .destructive) {
-                    isConfirmingDeleteAll = true
-                }
-                .font(.footnote.weight(.semibold))
-                .confirmationDialog("Delete all journey history?", isPresented: $isConfirmingDeleteAll, titleVisibility: .visible) {
-                    Button("Delete all", role: .destructive) {
-                        withAnimation { store.deleteAll() }
-                    }
-                } message: {
-                    Text("Every saved walk and ride, including favorites and their routes, will be removed from this device. This can't be undone.")
-                }
             }
         }
     }
 
     private func journeyGroup(title: String, systemImage: String, journeys: [Journey]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: TrekTheme.Spacing.row) {
             Label(title, systemImage: systemImage)
                 .font(.headline)
+                .accessibilityAddTraits(.isHeader)
 
             ForEach(journeys) { journey in
                 if journey.id != journeys.first?.id {
@@ -232,34 +214,25 @@ struct JourneyHistorySection: View {
                 }
                 JourneyRow(
                     journey: journey,
-                    onSelect: { onSelect(journey) },
                     onToggleFavorite: { withAnimation { store.toggleFavorite(journey.id) } },
                     onDelete: { withAnimation { store.delete(journey.id) } }
                 )
             }
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(cardBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .trekCard()
     }
 }
 
 private struct JourneyRow: View {
     let journey: Journey
-    let onSelect: () -> Void
     let onToggleFavorite: () -> Void
     let onDelete: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
-            Button(action: onSelect) {
-                HStack(spacing: 12) {
-                    Image(systemName: journey.mode.systemImage)
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                        .frame(width: 34, height: 34)
-                        .background(journey.mode.color, in: Circle())
+        HStack(spacing: TrekTheme.Spacing.row) {
+            NavigationLink(value: journey.id) {
+                HStack(spacing: TrekTheme.Spacing.row) {
+                    ModeBadge(mode: journey.mode)
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(journey.startDate.formatted(date: .abbreviated, time: .shortened))
@@ -286,7 +259,7 @@ private struct JourneyRow: View {
             Button(action: onToggleFavorite) {
                 Image(systemName: journey.isFavorite ? "star.fill" : "star")
                     .font(.title3)
-                    .foregroundStyle(journey.isFavorite ? Color.yellow : Color.secondary)
+                    .foregroundStyle(journey.isFavorite ? TrekTheme.favorite : Color.secondary)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(journey.isFavorite ? "Remove from favorites" : "Add to favorites")
@@ -297,7 +270,7 @@ private struct JourneyRow: View {
     }
 }
 
-// MARK: - Journey detail
+// MARK: - Journey detail (pushed from History)
 
 struct JourneyDetailView: View {
     let journeyID: Journey.ID
@@ -308,54 +281,66 @@ struct JourneyDetailView: View {
     @State private var isConfirmingDelete = false
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if let journey = store.journey(id: journeyID) {
-                    content(for: journey)
-                } else {
-                    ContentUnavailableView("Journey removed", systemImage: "trash")
-                }
-            }
-            .navigationTitle("Journey")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
+        Group {
+            if let journey = store.journey(id: journeyID) {
+                content(for: journey)
+            } else {
+                ContentUnavailableView("Journey removed", systemImage: "trash")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .trekScreenBackground()
             }
         }
+        .navigationTitle("Journey details")
+        .toolbarTitleDisplayMode(.inline)
     }
 
     private func content(for journey: Journey) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label(journey.mode.journeyNoun, systemImage: journey.mode.systemImage)
+        TrekScreen {
+            HStack(spacing: TrekTheme.Spacing.row) {
+                ModeBadge(mode: journey.mode)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(journey.mode.journeyNoun)
                         .font(.title2.bold())
-                        .foregroundStyle(journey.mode.color)
+                        .accessibilityAddTraits(.isHeader)
 
                     Text(journey.startDate.formatted(date: .complete, time: .shortened))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
+            }
 
-                Map(initialPosition: .automatic) {
-                    if journey.points.count > 1 {
-                        MapPolyline(coordinates: journey.coordinates)
-                            .stroke(journey.mode.color, lineWidth: 5)
-                    }
-                    if let start = journey.points.first {
-                        Marker("Start", systemImage: journey.mode.systemImage, coordinate: start.coordinate)
-                            .tint(.green)
-                    }
-                    if let end = journey.points.last, journey.points.count > 1 {
-                        Marker("Finish", systemImage: "flag.checkered", coordinate: end.coordinate)
-                            .tint(.red)
-                    }
+            Map(initialPosition: .automatic) {
+                if journey.points.count > 1 {
+                    MapPolyline(coordinates: journey.coordinates)
+                        .stroke(journey.mode.color, lineWidth: 5)
                 }
-                .frame(height: 240)
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                if let start = journey.points.first {
+                    Marker("Start", systemImage: journey.mode.systemImage, coordinate: start.coordinate)
+                        .tint(journey.mode.color)
+                }
+                if let end = journey.points.last, journey.points.count > 1 {
+                    Marker("Finish", systemImage: "flag.checkered", coordinate: end.coordinate)
+                        .tint(TrekTheme.destination)
+                }
+            }
+            .frame(height: 240)
+            .clipShape(RoundedRectangle(cornerRadius: TrekTheme.Radius.card, style: .continuous))
 
-                JourneyStatsGrid(stats: journey.stats)
+            JourneyStatsGrid(stats: journey.stats)
+
+            VStack(spacing: TrekTheme.Spacing.row) {
+                if let end = journey.points.last {
+                    Button {
+                        model.setDestination(end.coordinate)
+                        AppNavigation.shared.showMap()
+                    } label: {
+                        Label("Plan a route back here", systemImage: "arrow.triangle.turn.up.right.diamond")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .trekPrimaryButton()
+                    .disabled(model.tracker.isActive)
+                }
 
                 Button {
                     withAnimation { store.toggleFavorite(journey.id) }
@@ -364,20 +349,7 @@ struct JourneyDetailView: View {
                           systemImage: journey.isFavorite ? "star.slash" : "star")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
-                .tint(.yellow)
-
-                if let end = journey.points.last {
-                    Button {
-                        model.setDestination(end.coordinate)
-                        dismiss()
-                    } label: {
-                        Label("Plan a route back here", systemImage: "arrow.triangle.turn.up.right.diamond")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(model.tracker.isActive)
-                }
+                .trekSecondaryButton(tint: TrekTheme.favorite)
 
                 Button(role: .destructive) {
                     isConfirmingDelete = true
@@ -385,17 +357,16 @@ struct JourneyDetailView: View {
                     Label("Delete journey", systemImage: "trash")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
-                .confirmationDialog("Delete this journey?", isPresented: $isConfirmingDelete, titleVisibility: .visible) {
-                    Button("Delete", role: .destructive) {
-                        store.delete(journey.id)
-                        dismiss()
-                    }
-                } message: {
-                    Text("This can't be undone.")
-                }
+                .trekSecondaryButton()
             }
-            .padding(20)
+            .confirmationDialog("Delete this journey?", isPresented: $isConfirmingDelete, titleVisibility: .visible) {
+                Button("Delete", role: .destructive) {
+                    store.delete(journey.id)
+                    dismiss()
+                }
+            } message: {
+                Text("This can't be undone.")
+            }
         }
     }
 }
@@ -417,15 +388,3 @@ struct JourneyAlertsCard: View {
             }
 
             Spacer(minLength: 8)
-
-            Picker("Mileage alerts", selection: $benchmarkMiles) {
-                Text("Off").tag(0.0)
-                Text("Every ½ mi").tag(0.5)
-                Text("Every mile").tag(1.0)
-                Text("Every 2 mi").tag(2.0)
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
-        }
-    }
-}

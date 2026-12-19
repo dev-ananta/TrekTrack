@@ -163,11 +163,7 @@ private struct RouteRow: View {
         HStack(spacing: 12) {
             Button(action: toggle) {
                 HStack(spacing: 12) {
-                    Image(systemName: mode.systemImage)
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                        .frame(width: 34, height: 34)
-                        .background(mode.color.opacity(isVisible && route != nil ? 1 : 0.35), in: Circle())
+                    ModeBadge(mode: mode, isDimmed: !(isVisible && route != nil))
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(mode.title)
