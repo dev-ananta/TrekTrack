@@ -11,5 +11,9 @@
         <key>JourneyTracking</key>
         <string>TrekTrack needs your precise location while a walk or ride is recording so distance, pace and arrival alerts are accurate.</string>
     </dict>
+    <key>UIAppFonts</key>
+    <array>
+        <string>Outfit-SemiBold.ttf</string>
+    </array>
 </dict>
 </plist>
