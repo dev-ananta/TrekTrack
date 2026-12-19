@@ -3,7 +3,7 @@ import MapKit
 
 // MARK: - Navigation
 
-enum AppTab: Hashable {
+enum AppTab: String, Hashable {
     case map, history, settings
 }
 
@@ -13,8 +13,14 @@ enum AppTab: Hashable {
 final class AppNavigation {
     static let shared = AppNavigation()
 
-    var selectedTab: AppTab = .map
+    var selectedTab: AppTab = .map {
+        didSet { UserPreferences.shared.lastTab = selectedTab }
+    }
     var historyPath: [Journey.ID] = []
+
+    init() {
+        selectedTab = UserPreferences.shared.lastTab
+    }
 
     func showMap() {
         selectedTab = .map
@@ -24,8 +30,7 @@ final class AppNavigation {
 // MARK: - Root
 
 struct ContentView: View {
-    @AppStorage("trekTrackIsDarkMode") private var isDarkMode = false
-
+    @State private var preferences = UserPreferences.shared
     @State private var trekMap = TrekMapModel()
     @State private var journeyStore = JourneyStore()
     @State private var navigation = AppNavigation.shared
@@ -44,14 +49,15 @@ struct ContentView: View {
             }
 
             Tab("Settings", systemImage: "gearshape", value: AppTab.settings) {
-                SettingsScreen(isDarkMode: $isDarkMode, store: journeyStore)
+                SettingsScreen(preferences: preferences, store: journeyStore)
             }
         }
         .tabViewStyle(.sidebarAdaptable)
         .tint(TrekTheme.accent)
-        .preferredColorScheme(isDarkMode ? .dark : .light)
+        .preferredColorScheme(preferences.appearance.colorScheme)
         .task {
             trekMap.startLocationUpdates()
+            await journeyStore.loadIfNeeded()     // off the main thread; the UI is already showing
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
@@ -141,28 +147,80 @@ private struct HistoryScreen: View {
 // MARK: - Settings tab
 
 private struct SettingsScreen: View {
-    @Binding var isDarkMode: Bool
+    @Bindable var preferences: UserPreferences
     let store: JourneyStore
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isConfirmingDeleteAll = false
+    @State private var isConfirmingReset = false
 
     var body: some View {
         NavigationStack {
             TrekScreen {
                 TrekSection("Appearance", subtitle: "Choose how TrekTrack looks.") {
-                    HStack(spacing: 16) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(isDarkMode ? "Dark mode" : "Light mode")
+                    VStack(alignment: .leading, spacing: TrekTheme.Spacing.row) {
+                        Toggle("Match device appearance", isOn: Binding(
+                            get: { preferences.appearance == .system },
+                            set: { matchDevice in
+                                preferences.appearance = matchDevice ? .system : (colorScheme == .dark ? .dark : .light)
+                            }
+                        ))
+                        .font(.headline)
+
+                        Divider()
+
+                        HStack(spacing: 16) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(colorScheme == .dark ? "Dark mode" : "Light mode")
+                                    .font(.headline)
+
+                                Text(preferences.appearance == .system
+                                     ? "Following your device. Tap the switch to choose your own."
+                                     : "Switch between light and dark themes.")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            Spacer(minLength: 8)
+
+                            ThemeSwitch(isOn: Binding(
+                                get: { colorScheme == .dark },
+                                set: { preferences.appearance = $0 ? .dark : .light }
+                            ))
+                        }
+                    }
+                    .trekCard()
+                }
+
+                TrekSection("Units & map", subtitle: "Used for routes, journeys and alerts.") {
+                    VStack(alignment: .leading, spacing: TrekTheme.Spacing.block) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Distance units")
                                 .font(.headline)
 
-                            Text("Switch between light and dark themes.")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                            Picker("Distance units", selection: $preferences.units) {
+                                ForEach(UnitPreference.allCases) { unit in
+                                    Text(unit.title).tag(unit)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
                         }
 
-                        Spacer(minLength: 8)
+                        Divider()
 
-                        ThemeSwitch(isOn: $isDarkMode)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Map style")
+                                .font(.headline)
+
+                            Picker("Map style", selection: $preferences.mapStyle) {
+                                ForEach(MapStylePreference.allCases) { style in
+                                    Text(style.title).tag(style)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                        }
                     }
                     .trekCard()
                 }
@@ -196,6 +254,24 @@ private struct SettingsScreen: View {
                         }
                     } message: {
                         Text("Every saved walk and ride, including favorites and their routes, will be removed from this device. This can't be undone.")
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: TrekTheme.Spacing.row) {
+                    Text("Your preferences are saved on this device as soon as you change them, and TrekTrack reopens on the tab you last used.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+
+                    Button("Reset preferences", systemImage: "arrow.counterclockwise") {
+                        isConfirmingReset = true
+                    }
+                    .trekSecondaryButton()
+                    .confirmationDialog("Reset preferences?", isPresented: $isConfirmingReset, titleVisibility: .visible) {
+                        Button("Reset", role: .destructive) {
+                            withAnimation { preferences.resetToDefaults() }
+                        }
+                    } message: {
+                        Text("Appearance, units, map style, alerts and route lines go back to their defaults. Your journey history isn't affected.")
                     }
                 }
             }

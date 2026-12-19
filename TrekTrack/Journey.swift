@@ -11,17 +11,16 @@ import os
 
 // MARK: - Travel mode extras
 
-extension TravelMode: Codable {}
-
 extension TravelMode {
     var journeyNoun: String { self == .walking ? "Walk" : "Ride" }
     var startTitle: String { self == .walking ? "Start walk" : "Start ride" }
 }
 
 // MARK: - Saved data
+// `nonisolated` lets these be read and written off the main thread.
 
 /// One recorded GPS sample.
-struct JourneyPoint: Codable, Hashable {
+nonisolated struct JourneyPoint: Codable, Hashable, Sendable {
     var latitude: Double
     var longitude: Double
     var altitude: Double?
@@ -40,7 +39,7 @@ struct JourneyPoint: Codable, Hashable {
 }
 
 /// A finished walk or ride.
-struct Journey: Codable, Identifiable, Hashable {
+nonisolated struct Journey: Codable, Identifiable, Hashable, Sendable {
     var id = UUID()
     var mode: TravelMode
     var startDate: Date
@@ -57,16 +56,31 @@ struct Journey: Codable, Identifiable, Hashable {
     var highestAltitude: Double? { points.compactMap(\.altitude).max() }
 }
 
+// MARK: - Loading results
+
+nonisolated enum HistoryLoadOutcome: Sendable {
+    case loaded([Journey])
+    case damaged
+    case unavailable(String)
+}
+
+nonisolated struct HistorySnapshot: Sendable {
+    var outcome: HistoryLoadOutcome
+    var draft: Journey?
+}
+
 // MARK: - History store
 
-/// Keeps every favorite plus the 5 most recent non-favorite journeys, saved to protected storage.
-/// Never overwrites history it couldn't read, and recovers a journey that was cut off by a crash.
+/// Keeps every favorite plus the 5 most recent non-favorite journeys.
+/// Loads and saves in the background so the app opens and responds instantly.
 @MainActor
 @Observable
 final class JourneyStore {
     static let recentLimit = 5
 
     private(set) var journeys: [Journey] = []   // newest first
+    /// True while history is being read from disk.
+    private(set) var isLoading = false
 
     /// Shown to the user when saving or loading goes wrong.
     var lastError: String?
@@ -75,12 +89,14 @@ final class JourneyStore {
 
     @ObservationIgnored private var isLoaded = false
     @ObservationIgnored private var hasUnsavedChanges = false
+    @ObservationIgnored private var didReadDraft = false
     @ObservationIgnored private var recoveredDraft: Journey?
+    @ObservationIgnored private var pendingDraftDeletions: [UUID] = []
+    @ObservationIgnored private var saveGeneration = 0
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
 
-    init() {
-        recoveredDraft = try? SecureStorage.read(Journey.self, from: SecureStorage.draftFile)
-        load()
-    }
+    /// Does no disk work, so creating the store never slows down launch.
+    init() {}
 
     var favorites: [Journey] { journeys.filter(\.isFavorite) }
     var recents: [Journey] { journeys.filter { !$0.isFavorite } }
@@ -89,20 +105,19 @@ final class JourneyStore {
         journeys.first { $0.id == id }
     }
 
+    // MARK: Changes
+
     func add(_ journey: Journey) {
-        ensureLoaded()
         journeys.removeAll { $0.id == journey.id }
         journeys.append(journey)
         journeys.sort { $0.startDate > $1.startDate }
         pruneRecents()
-        if save() {
-            // Safely in history now, so the crash-recovery copy can go.
-            SecureStorage.deleteDraft(matching: journey.id)
-        }
+        pendingDraftDeletions.append(journey.id)   // crash-recovery copy goes once this is saved
+        save()
+        if !isLoaded { Task { await loadIfNeeded() } }
     }
 
     func toggleFavorite(_ id: Journey.ID) {
-        ensureLoaded()
         guard let index = journeys.firstIndex(where: { $0.id == id }) else { return }
         journeys[index].isFavorite.toggle()
         pruneRecents()
@@ -110,58 +125,108 @@ final class JourneyStore {
     }
 
     func delete(_ id: Journey.ID) {
-        ensureLoaded()
         journeys.removeAll { $0.id == id }
         save()
     }
 
     /// Permanently removes every saved journey and its route from this device.
     func deleteAll() {
-        do {
-            try SecureStorage.deleteHistoryFiles()
-            journeys = []
-            isLoaded = true
-            hasUnsavedChanges = false
-        } catch {
-            lastError = "TrekTrack couldn't delete your journey history. Please try again."
-            TrekLog.storage.error("Delete all failed: \(error.localizedDescription, privacy: .public)")
+        journeys = []
+        recoveredDraft = nil
+        hasUnsavedChanges = false
+        isLoaded = true
+        saveGeneration += 1
+        let generation = saveGeneration
+
+        Task { [weak self] in
+            do {
+                try await JourneyDiskWriter.shared.deleteHistory(generation: generation)
+            } catch {
+                self?.lastError = "TrekTrack couldn't delete your journey history. Please try again."
+                self?.isLoaded = false   // re-read what's still on disk next time
+                TrekLog.storage.error("Delete all failed: \(error.localizedDescription, privacy: .public)")
+            }
         }
+    }
+
+    // MARK: Loading
+
+    /// Reads history in the background the first time it's needed. Safe to call repeatedly.
+    func loadIfNeeded() async {
+        guard !isLoaded else { return }
+        if let loadTask {
+            await loadTask.value
+            return
+        }
+
+        isLoading = true
+        let includeDraft = !didReadDraft
+        didReadDraft = true
+
+        let task = Task { [weak self] in
+            let snapshot = await Task.detached(priority: .userInitiated) {
+                JourneyStore.readFromDisk(includeDraft: includeDraft)
+            }.value
+            self?.apply(snapshot)
+        }
+        loadTask = task
+        await task.value
+        loadTask = nil
+        isLoading = false
     }
 
     /// Call when the app comes back on screen: finishes a load or save that couldn't happen earlier.
     func refresh() {
-        ensureLoaded()
-        if hasUnsavedChanges { save() }
+        Task {
+            await loadIfNeeded()
+            if hasUnsavedChanges { save() }
+        }
     }
 
-    // MARK: Loading & saving
+    /// Runs off the main thread.
+    nonisolated private static func readFromDisk(includeDraft: Bool) -> HistorySnapshot {
+        let draft: Journey? = includeDraft
+            ? (try? SecureStorage.read(Journey.self, from: SecureStorage.draftFile)) ?? nil
+            : nil
 
-    private func load() {
         do {
-            journeys = try SecureStorage.read([Journey].self, from: SecureStorage.historyFile) ?? []
-            isLoaded = true
+            let saved = try SecureStorage.read([Journey].self, from: SecureStorage.historyFile) ?? []
+            return HistorySnapshot(outcome: .loaded(saved.sorted { $0.startDate > $1.startDate }), draft: draft)
         } catch is DecodingError {
-            // Damaged file: keep it aside instead of overwriting it, and start fresh.
             SecureStorage.quarantine(SecureStorage.historyFile)
+            return HistorySnapshot(outcome: .damaged, draft: draft)
+        } catch {
+            return HistorySnapshot(outcome: .unavailable(error.localizedDescription), draft: draft)
+        }
+    }
+
+    private func apply(_ snapshot: HistorySnapshot) {
+        if let draft = snapshot.draft { recoveredDraft = draft }
+
+        let unsaved = journeys
+        switch snapshot.outcome {
+        case .loaded(let saved):
+            journeys = saved
+            isLoaded = true
+        case .damaged:
             journeys = []
             isLoaded = true
             lastError = "Your journey history couldn't be read, so TrekTrack started a new one. The old file was kept, not deleted."
             TrekLog.storage.error("Journey history was damaged and has been set aside.")
-        } catch {
+        case .unavailable(let reason):
             // Usually the device is locked and the file is encrypted. Try again later; never overwrite it.
-            isLoaded = false
-            TrekLog.storage.notice("History not readable yet: \(error.localizedDescription, privacy: .public)")
+            TrekLog.storage.notice("History not readable yet: \(reason, privacy: .public)")
             return
         }
+
+        mergeUnsaved(unsaved)
         mergeRecoveredDraft()
+        if hasUnsavedChanges { save() }
     }
 
-    private func ensureLoaded() {
-        guard !isLoaded else { return }
-        let unsaved = journeys
-        load()
-        guard isLoaded, !unsaved.isEmpty else { return }
-
+    /// Keeps anything added before history finished loading.
+    private func mergeUnsaved(_ unsaved: [Journey]) {
+        guard !unsaved.isEmpty else { return }
         let known = Set(journeys.map(\.id))
         journeys += unsaved.filter { !known.contains($0.id) }
         journeys.sort { $0.startDate > $1.startDate }
@@ -175,7 +240,7 @@ final class JourneyStore {
         recoveredDraft = nil
 
         guard draft.points.count > 1 else {
-            SecureStorage.deleteDraft(matching: draft.id)
+            Task { await JourneyDiskWriter.shared.clearDraft(id: draft.id) }
             return
         }
 
@@ -185,27 +250,38 @@ final class JourneyStore {
             pruneRecents()
             recoveryNotice = "TrekTrack closed during a \(draft.mode.journeyNoun.lowercased()), so it saved what was recorded (\(JourneyFormat.distance(draft.distanceMeters))). You'll find it in your history."
         }
-
-        if save() {
-            SecureStorage.deleteDraft(matching: draft.id)
-        }
+        pendingDraftDeletions.append(draft.id)
+        hasUnsavedChanges = true
     }
 
-    @discardableResult
-    private func save() -> Bool {
+    // MARK: Saving
+
+    /// Saves in the background. Later saves always win over earlier ones.
+    private func save() {
         guard isLoaded else {
             hasUnsavedChanges = true
-            return false
+            return
         }
-        do {
-            try SecureStorage.write(journeys, to: SecureStorage.historyFile, protection: .whileUnlocked)
-            hasUnsavedChanges = false
-            return true
-        } catch {
-            hasUnsavedChanges = true
-            lastError = "TrekTrack couldn't save your journey history. It will try again the next time you open the app."
-            TrekLog.storage.error("Save failed: \(error.localizedDescription, privacy: .public)")
-            return false
+        hasUnsavedChanges = false
+        saveGeneration += 1
+        let generation = saveGeneration
+        let snapshot = journeys
+        let draftsToClear = pendingDraftDeletions
+        pendingDraftDeletions = []
+
+        Task { [weak self] in
+            do {
+                try await JourneyDiskWriter.shared.writeHistory(snapshot, generation: generation)
+                for id in draftsToClear {
+                    await JourneyDiskWriter.shared.clearDraft(id: id)
+                }
+            } catch {
+                guard let self else { return }
+                self.hasUnsavedChanges = true
+                self.pendingDraftDeletions += draftsToClear
+                self.lastError = "TrekTrack couldn't save your journey history. It will try again the next time you open the app."
+                TrekLog.storage.error("Save failed: \(error.localizedDescription, privacy: .public)")
+            }
         }
     }
 
@@ -220,42 +296,30 @@ final class JourneyStore {
     }
 }
 
-// MARK: - Settings
-
-enum JourneySettings {
-    static let benchmarkKey = "trekTrackBenchmarkMiles"
-    static let defaultBenchmarkMiles = 1.0
-
-    /// 0 means mileage alerts are off. Never alerts more often than every ¼ mile.
-    static var benchmarkMiles: Double {
-        let value = UserDefaults.standard.object(forKey: benchmarkKey) as? Double ?? defaultBenchmarkMiles
-        guard value.isFinite, value > 0 else { return 0 }
-        return max(value, 0.25)
-    }
-}
-
-// MARK: - Formatting (miles / feet)
+// MARK: - Formatting (follows the Miles / Kilometers preference)
 
 enum JourneyFormat {
     static let metersPerMile = 1609.344
 
-    /// "1.24 mi"
+    private static var units: UnitPreference { UserPreferences.shared.units }
+
+    /// "1.24 mi" or "2.00 km"
     static func distance(_ meters: Double) -> String {
         Measurement(value: meters, unit: UnitLength.meters)
-            .converted(to: .miles)
+            .converted(to: units.distanceUnit)
             .formatted(.measurement(width: .abbreviated, usage: .asProvided,
                                     numberFormatStyle: .number.precision(.fractionLength(2))))
     }
 
-    /// "2 mi", "1.5 mi"
-    static func miles(_ miles: Double) -> String {
-        "\(miles.formatted(.number.precision(.fractionLength(0...1)))) mi"
+    /// "2 mi", "1.5 km" – used for alert benchmarks.
+    static func interval(_ value: Double) -> String {
+        "\(value.formatted(.number.precision(.fractionLength(0...1)))) \(units.shortName)"
     }
 
-    /// "312 ft"
+    /// "312 ft" or "95 m"
     static func elevation(_ meters: Double) -> String {
         Measurement(value: meters, unit: UnitLength.meters)
-            .converted(to: .feet)
+            .converted(to: units.elevationUnit)
             .formatted(.measurement(width: .abbreviated, usage: .asProvided,
                                     numberFormatStyle: .number.precision(.fractionLength(0))))
     }
@@ -266,18 +330,18 @@ enum JourneyFormat {
         return Duration.seconds(max(seconds, 0)).formatted(.time(pattern: pattern))
     }
 
-    /// "17:06 /mi"
+    /// "17:06 /mi" or "10:38 /km"
     static func pace(distanceMeters: Double, seconds: TimeInterval) -> String {
         guard distanceMeters >= 50, seconds > 0 else { return "—" }
-        let secondsPerMile = seconds / (distanceMeters / metersPerMile)
-        return "\(duration(secondsPerMile)) /mi"
+        let secondsPerUnit = seconds / (distanceMeters / units.metersPerUnit)
+        return "\(duration(secondsPerUnit)) /\(units.shortName)"
     }
 
-    /// "11.8 mph"
+    /// "11.8 mph" or "19.0 km/h"
     static func speed(distanceMeters: Double, seconds: TimeInterval) -> String {
         guard distanceMeters >= 50, seconds > 0 else { return "—" }
-        let mph = (distanceMeters / metersPerMile) / (seconds / 3600)
-        return "\(mph.formatted(.number.precision(.fractionLength(1)))) mph"
+        let perHour = (distanceMeters / units.metersPerUnit) / (seconds / 3600)
+        return "\(perHour.formatted(.number.precision(.fractionLength(1)))) \(units.speedName)"
     }
 
     /// "12 min", "1 hr 5 min"

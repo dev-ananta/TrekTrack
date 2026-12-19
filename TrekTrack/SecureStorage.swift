@@ -11,7 +11,7 @@ import os
 // MARK: - Logging
 
 /// App logs. Never log coordinates or other location data.
-enum TrekLog {
+nonisolated enum TrekLog {
     static let storage = Logger(subsystem: "TrekTrack", category: "storage")
     static let location = Logger(subsystem: "TrekTrack", category: "location")
 }
@@ -20,7 +20,7 @@ enum TrekLog {
 
 /// Reads and writes TrekTrack's location data with iOS Data Protection,
 /// atomically (no half-written files), and kept out of device backups.
-enum SecureStorage {
+nonisolated enum SecureStorage {
     enum Protection {
         /// Encrypted whenever the device is locked. Used for journey history.
         case whileUnlocked
@@ -105,5 +105,41 @@ enum SecureStorage {
         for name in names where name.hasPrefix("journeys") {
             try fileManager.removeItem(at: directory.appending(path: name))
         }
+    }
+}
+
+// MARK: - Background writer
+
+/// Does every journey file write off the main thread, one at a time,
+/// so saving never stutters the UI and an older save can't overwrite a newer one.
+actor JourneyDiskWriter {
+    static let shared = JourneyDiskWriter()
+
+    private var lastHistoryGeneration = 0
+    private var clearedDraftIDs: Set<UUID> = []
+
+    func writeHistory(_ journeys: [Journey], generation: Int) throws {
+        guard generation > lastHistoryGeneration else { return }   // a newer save already won
+        try SecureStorage.write(journeys, to: SecureStorage.historyFile, protection: .whileUnlocked)
+        lastHistoryGeneration = generation
+    }
+
+    func deleteHistory(generation: Int) throws {
+        lastHistoryGeneration = max(lastHistoryGeneration, generation)
+        try SecureStorage.deleteHistoryFiles()
+    }
+
+    func writeDraft(_ draft: Journey) {
+        guard !clearedDraftIDs.contains(draft.id) else { return }    // journey already finished or discarded
+        do {
+            try SecureStorage.write(draft, to: SecureStorage.draftFile, protection: .afterFirstUnlock)
+        } catch {
+            TrekLog.storage.error("Couldn't save journey draft: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    func clearDraft(id: UUID) {
+        clearedDraftIDs.insert(id)
+        SecureStorage.deleteDraft(matching: id)
     }
 }

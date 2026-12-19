@@ -23,7 +23,8 @@ final class JourneyTracker {
         let startDate: Date
         let route: MKRoute?
         let destination: CLLocationCoordinate2D?
-        let benchmarkMiles: Double
+        /// Distance between alerts in meters (0 = off).
+        let benchmarkMeters: Double
 
         var points: [JourneyPoint] = []
         var distanceMeters: Double = 0
@@ -31,19 +32,19 @@ final class JourneyTracker {
         var elevationLossMeters: Double = 0
         var currentAltitude: Double?
         var lastLocation: CLLocation?
-        var nextBenchmarkMiles: Double
+        var nextBenchmarkMeters: Double
         var sentFiveMinuteWarning = false
         var hasArrived = false
         /// True while GPS readings are too rough to count (weak signal or approximate location).
         var isWaitingForAccurateFix = false
 
-        init(mode: TravelMode, route: MKRoute?, destination: CLLocationCoordinate2D?, benchmarkMiles: Double) {
+        init(mode: TravelMode, route: MKRoute?, destination: CLLocationCoordinate2D?, benchmarkMeters: Double) {
             self.mode = mode
             self.startDate = .now
             self.route = route
             self.destination = destination
-            self.benchmarkMiles = benchmarkMiles
-            self.nextBenchmarkMiles = benchmarkMiles
+            self.benchmarkMeters = benchmarkMeters
+            self.nextBenchmarkMeters = benchmarkMeters
         }
 
         var coordinates: [CLLocationCoordinate2D] { points.map(\.coordinate) }
@@ -97,8 +98,8 @@ final class JourneyTracker {
                route: MKRoute?,
                destination: CLLocationCoordinate2D?,
                startLocation: CLLocation?,
-               benchmarkMiles: Double) {
-        active = Active(mode: mode, route: route, destination: destination, benchmarkMiles: benchmarkMiles)
+               benchmarkMeters: Double) {
+        active = Active(mode: mode, route: route, destination: destination, benchmarkMeters: benchmarkMeters)
         altitudeAnchor = nil
         lastDraftSave = .distantPast
 
@@ -128,6 +129,7 @@ final class JourneyTracker {
     }
 
     private func stopTracking(deleteDraft: Bool) {
+        let journeyID = active?.id
         active = nil
         altitudeAnchor = nil
         #if os(iOS)
@@ -137,12 +139,8 @@ final class JourneyTracker {
         accuracySession?.invalidate()
         accuracySession = nil
 
-        if deleteDraft {
-            do {
-                try SecureStorage.delete(SecureStorage.draftFile)
-            } catch {
-                TrekLog.storage.error("Couldn't remove journey draft: \(error.localizedDescription, privacy: .public)")
-            }
+        if deleteDraft, let journeyID {
+            Task { await JourneyDiskWriter.shared.clearDraft(id: journeyID) }
         }
     }
 
@@ -189,15 +187,11 @@ final class JourneyTracker {
         }
     }
 
-    /// Saves the journey so far, so a crash or forced quit doesn't lose it.
+    /// Saves the journey so far in the background, so a crash or forced quit doesn't lose it.
     private func saveDraft(_ journey: Active, now: Date) {
         lastDraftSave = now
         let draft = journey.makeJourney(endDate: journey.points.last?.timestamp ?? now)
-        do {
-            try SecureStorage.write(draft, to: SecureStorage.draftFile, protection: .afterFirstUnlock)
-        } catch {
-            TrekLog.storage.error("Couldn't save journey draft: \(error.localizedDescription, privacy: .public)")
-        }
+        Task { await JourneyDiskWriter.shared.writeDraft(draft) }
     }
 
     private func updateElevation(_ journey: inout Active, with location: CLLocation) {
@@ -222,21 +216,21 @@ final class JourneyTracker {
     // MARK: Notifications
 
     private func checkBenchmarks(_ journey: inout Active, now: Date) {
-        guard journey.benchmarkMiles > 0 else { return }
-        let milesSoFar = journey.distanceMeters / JourneyFormat.metersPerMile
+        guard journey.benchmarkMeters > 0 else { return }
 
-        while milesSoFar >= journey.nextBenchmarkMiles {
+        while journey.distanceMeters >= journey.nextBenchmarkMeters {
             let elapsed = now.timeIntervalSince(journey.startDate)
             var body = "Time \(JourneyFormat.duration(elapsed)) · Pace \(JourneyFormat.pace(distanceMeters: journey.distanceMeters, seconds: elapsed))"
             if let left = journey.timeRemaining(now: now) {
                 body += " · About \(JourneyFormat.timeLeft(left)) to go"
             }
             let verb = journey.mode == .walking ? "walked" : "ridden"
+            let mark = journey.nextBenchmarkMeters / UserPreferences.shared.units.metersPerUnit
             JourneyNotifications.send(
-                title: "\(JourneyFormat.miles(journey.nextBenchmarkMiles)) \(verb)",
+                title: "\(JourneyFormat.interval(mark)) \(verb)",
                 body: body
             )
-            journey.nextBenchmarkMiles += journey.benchmarkMiles
+            journey.nextBenchmarkMeters += journey.benchmarkMeters
         }
     }
 
@@ -313,14 +307,14 @@ extension TrekMapModel {
     func startJourney(_ mode: TravelMode) {
         guard !tracker.isActive else { return }
         let route = routes[mode]
-        if route != nil { visibleModes = [mode] }
+        if route != nil { visibleModes = [mode] }   // temporary; the saved choice isn't changed
 
         tracker.start(
             mode: mode,
             route: route,
             destination: route == nil ? nil : destination,
             startLocation: userLocation,
-            benchmarkMiles: JourneySettings.benchmarkMiles
+            benchmarkMeters: UserPreferences.shared.alertIntervalMeters
         )
         withAnimation(.easeInOut) {
             cameraPosition = .userLocation(fallback: .automatic)
@@ -330,13 +324,13 @@ extension TrekMapModel {
     func finishJourney() -> Journey? {
         let journey = tracker.finish()
         clearRoute()
-        visibleModes = Set(TravelMode.allCases)
+        visibleModes = UserPreferences.shared.visibleRouteModes
         return journey
     }
 
     func discardJourney() {
         tracker.discard()
         clearRoute()
-        visibleModes = Set(TravelMode.allCases)
+        visibleModes = UserPreferences.shared.visibleRouteModes
     }
 }

@@ -39,7 +39,7 @@ struct TrekMapView: View {
                         .tint(.red)
                 }
             }
-            .mapStyle(.standard)
+            .mapStyle(UserPreferences.shared.mapStyle.mapStyle)
             .mapControls {
                 MapUserLocationButton()
                 MapCompass()

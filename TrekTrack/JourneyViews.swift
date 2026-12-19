@@ -51,7 +51,7 @@ struct JourneyStatsGrid: View {
     }
 }
 
-extension Journey {
+@MainActor extension Journey {
     var stats: [JourneyStat] {
         var result = [
             JourneyStat(title: "Distance", value: JourneyFormat.distance(distanceMeters)),
@@ -176,7 +176,11 @@ struct JourneyHistorySection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: TrekTheme.Spacing.section) {
-            if store.journeys.isEmpty {
+            if store.journeys.isEmpty && store.isLoading {
+                ProgressView("Loading your journeys…")
+                    .frame(maxWidth: .infinity)
+                    .trekCard()
+            } else if store.journeys.isEmpty {
                 ContentUnavailableView {
                     Label("No journeys yet", systemImage: "clock.arrow.circlepath")
                 } description: {
@@ -374,12 +378,12 @@ struct JourneyDetailView: View {
 // MARK: - Alerts setting
 
 struct JourneyAlertsCard: View {
-    @AppStorage(JourneySettings.benchmarkKey) private var benchmarkMiles = JourneySettings.defaultBenchmarkMiles
+    @Bindable private var preferences = UserPreferences.shared
 
     var body: some View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 5) {
-                Text("Mileage alerts")
+                Text("Distance alerts")
                     .font(.headline)
 
                 Text("Get a notification at each benchmark with your time, pace and time left.")
@@ -388,3 +392,15 @@ struct JourneyAlertsCard: View {
             }
 
             Spacer(minLength: 8)
+
+            Picker("Distance alerts", selection: $preferences.alertInterval) {
+                Text("Off").tag(0.0)
+                Text("Every ½ \(preferences.units.shortName)").tag(0.5)
+                Text("Every 1 \(preferences.units.shortName)").tag(1.0)
+                Text("Every 2 \(preferences.units.shortName)").tag(2.0)
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+        }
+    }
+}

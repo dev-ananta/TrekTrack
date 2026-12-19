@@ -14,7 +14,7 @@ import os
 // MARK: - Travel modes
 
 /// The two ways TrekTrack can plan a route.
-enum TravelMode: String, CaseIterable, Identifiable {
+nonisolated enum TravelMode: String, CaseIterable, Identifiable, Codable {
     case walking
     case cycling
 
@@ -92,8 +92,8 @@ final class TrekMapModel {
     private(set) var routes: [TravelMode: MKRoute] = [:]
     private(set) var routeErrors: [TravelMode: String] = [:]
     private(set) var isCalculating = false
-    var visibleModes: Set<TravelMode> = Set(TravelMode.allCases)
-
+    var visibleModes: Set<TravelMode> = UserPreferences.shared.visibleRouteModes
+    
     /// Records the walk or ride in progress.
     let tracker = JourneyTracker()
 
@@ -213,6 +213,7 @@ final class TrekMapModel {
         } else {
             visibleModes.insert(mode)
         }
+        UserPreferences.shared.visibleRouteModes = visibleModes
     }
 
     private func calculateRoutes() {
